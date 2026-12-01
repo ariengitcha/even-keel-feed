@@ -1,0 +1,70 @@
+# Daily Even Keel data feed. Lives in the PUBLIC repo even-keel-feed (data and builder only, no app code).
+# Builds feed.json from Apple + SOFA, signs it with Ed25519, publishes to GitHub Pages.
+# If any check fails, nothing is published: the app keeps the last good feed and sees it expire after 7 days.
+name: feed
+
+on:
+  schedule:
+    - cron: "17 6 * * *"   # daily, 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: feed
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # The only job that sees the signing key. It can't publish; it only uploads the signed files.
+    runs-on: ubuntu-24.04
+    environment: feed-signing   # holds FEED_SIGNING_KEY; limited to the main branch
+    permissions:
+      contents: read
+    steps:
+      # ponytail: actions pinned by major tag; pin to full commit SHAs before launch.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Fetch the currently published feed (version must only go up)
+        env:
+          URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/feed.json
+        run: curl -fsS -m 30 -o last.json "$URL" || { echo "no feed published yet"; rm -f last.json; }
+
+      - name: Build and sign
+        env:
+          FEED_SIGNING_KEY: ${{ secrets.FEED_SIGNING_KEY }}
+        run: |
+          openssl version
+          umask 077
+          printf '%s\n' "$FEED_SIGNING_KEY" > "$RUNNER_TEMP/key.pem"
+          mkdir -p site
+          python3 build_feed.py --key "$RUNNER_TEMP/key.pem" --out site $( [ -f last.json ] && echo --last last.json )
+          rm -f "$RUNNER_TEMP/key.pem"
+
+      - name: Verify with the public key before publishing
+        run: |
+          base64 -d feed-public-key.txt > "$RUNNER_TEMP/raw.pub"
+          ( printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; cat "$RUNNER_TEMP/raw.pub" ) > "$RUNNER_TEMP/pub.der"
+          base64 -d site/feed.json.sig > "$RUNNER_TEMP/sig.bin"
+          openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$RUNNER_TEMP/pub.der" -in site/feed.json -sigfile "$RUNNER_TEMP/sig.bin"
+          cp feed-public-key.txt README.md site/
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

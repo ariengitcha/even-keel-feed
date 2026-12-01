@@ -1,0 +1,119 @@
+"""Build and sign the Even Keel data feed (data only, never code: App Review guideline 2.5.2).
+
+    python3 tools/feed/build_feed.py --key KEY.pem --out DIR [--last DIR/feed.json] [--gdmf FILE --sofa FILE]
+
+Writes DIR/feed.json and DIR/feed.json.sig (base64 Ed25519 signature over the exact bytes of feed.json).
+Sources:
+  - Apple's public software list (gdmf.apple.com/v2/pmv): latest macOS per major version, with posting dates.
+  - SOFA (sofafeed.macadmins.io): latest XProtect version and date; also a cross-check on macOS.
+Refuses to write anything if a source is missing, the two disagree, or a value is out of bounds. The old feed then
+stays published and the app sees it expire, which is safer than publishing a wrong "you're up to date".
+Stdlib only; signing uses `openssl pkeyutl` (OpenSSL 3).
+"""
+import argparse
+import base64
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+GDMF = 'https://gdmf.apple.com/v2/pmv'
+SOFA = 'https://sofafeed.macadmins.io/v1/macos_data_feed.json'
+VALID_DAYS = 7
+OPENSSL = os.environ.get('OPENSSL', 'openssl')   # must be OpenSSL 3+ (macOS's LibreSSL has no Ed25519)
+VERSION = re.compile(r'^\d{1,3}(\.\d{1,3}){0,2}$')
+XPROTECT = re.compile(r'^\d{1,7}$')
+
+
+def fetch(url):
+    req = urllib.request.Request(url, headers={'User-Agent': 'feed-builder'})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        if r.status != 200:
+            raise SystemExit(f'{url}: HTTP {r.status}')
+        return json.loads(r.read(5_000_000))
+
+
+def epoch(s):
+    """'2026-11-09' or '2026-11-20T18:01:49Z' → seconds since 1970 (UTC)."""
+    s = s.replace('Z', '+00:00')
+    d = datetime.fromisoformat(s) if 'T' in s else datetime.fromisoformat(s).replace(tzinfo=timezone.utc)
+    return int(d.timestamp())
+
+
+def vkey(v):
+    return tuple(int(x) for x in v.split('.')) + (0,) * (3 - v.count('.') - 1)
+
+
+def latest_per_major(gdmf):
+    best = {}
+    for e in gdmf['PublicAssetSets']['macOS']:
+        v = e['ProductVersion']
+        if not VERSION.match(v):
+            raise SystemExit(f'odd macOS version from Apple: {v!r}')
+        major = int(v.split('.')[0])
+        if major not in best or vkey(v) > vkey(best[major]['version']):
+            best[major] = dict(major=major, version=v, build=e.get('Build', ''), released=epoch(e['PostingDate']))
+    return [best[m] for m in sorted(best, reverse=True)]
+
+
+def build(gdmf, sofa, now, last_version):
+    macos = latest_per_major(gdmf)
+    if not 1 <= len(macos) <= 10:
+        raise SystemExit(f'expected 1-10 macOS lines, got {len(macos)}')
+    # Cross-check the newest line with SOFA. A disagreement means one source is wrong or mid-update: publish nothing.
+    sofa_latest = sofa['OSVersions'][0]['Latest']['ProductVersion']
+    if vkey(sofa_latest) != vkey(macos[0]['version']):
+        raise SystemExit(f'sources disagree on latest macOS: Apple {macos[0]["version"]}, SOFA {sofa_latest}')
+    xp = sofa['XProtectPlistConfigData']
+    xp_version = str(xp['com.apple.XProtect'])
+    if not XPROTECT.match(xp_version):
+        raise SystemExit(f'odd XProtect version: {xp_version!r}')
+    for when in [m['released'] for m in macos] + [epoch(xp['ReleaseDate'])]:
+        if not epoch('2020-01-01') <= when <= now + 86400:
+            raise SystemExit(f'date out of bounds: {when}')
+    version = int(time.strftime('%Y%m%d%H%M', time.gmtime(now)))
+    if version <= last_version:
+        raise SystemExit(f'feed version must only go up: {version} <= {last_version}')
+    return dict(schema=1, version=version, generated=now, expires=now + VALID_DAYS * 86400,
+                macos=macos, xprotect=dict(version=xp_version, released=epoch(xp['ReleaseDate'])),
+                sources=[GDMF, SOFA])
+
+
+def sign(path, key):
+    # Ed25519 signs in one shot, so OpenSSL needs a real file (it can't read the message from a pipe).
+    out = subprocess.run([OPENSSL, 'pkeyutl', '-sign', '-rawin', '-inkey', str(key), '-in', str(path)],
+                         capture_output=True, check=True).stdout
+    if len(out) != 64:
+        raise SystemExit('signing failed: Ed25519 signatures are 64 bytes')
+    return base64.b64encode(out)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument('--key', required=True, type=Path)
+    p.add_argument('--out', required=True, type=Path)
+    p.add_argument('--last', type=Path, help='the currently published feed.json, to enforce version only goes up')
+    p.add_argument('--gdmf', type=Path, help='use a saved Apple response instead of fetching (tests)')
+    p.add_argument('--sofa', type=Path, help='use a saved SOFA response instead of fetching (tests)')
+    p.add_argument('--now', type=int, help='fixed clock (tests)')
+    a = p.parse_args()
+    gdmf = json.loads(a.gdmf.read_text()) if a.gdmf else fetch(GDMF)
+    sofa = json.loads(a.sofa.read_text()) if a.sofa else fetch(SOFA)
+    last = json.loads(a.last.read_text())['version'] if a.last and a.last.exists() else 0
+    feed = build(gdmf, sofa, a.now or int(time.time()), last)
+    data = (json.dumps(feed, sort_keys=True, separators=(',', ':')) + '\n').encode()
+    if len(data) > 64_000:
+        raise SystemExit('feed too large')
+    a.out.mkdir(parents=True, exist_ok=True)
+    (a.out / 'feed.json').write_bytes(data)
+    (a.out / 'feed.json.sig').write_bytes(sign(a.out / 'feed.json', a.key) + b'\n')
+    print(f"feed {feed['version']}: macOS {', '.join(m['version'] for m in feed['macos'])} · XProtect {feed['xprotect']['version']}")
+
+
+if __name__ == '__main__':
+    sys.exit(main())
