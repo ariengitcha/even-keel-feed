@@ -15,6 +15,7 @@ import base64
 import json
 import os
 import re
+import ssl
 import subprocess
 import sys
 import time
@@ -30,9 +31,16 @@ VERSION = re.compile(r'^\d{1,3}(\.\d{1,3}){0,2}$')
 XPROTECT = re.compile(r'^\d{1,7}$')
 
 
+# gdmf.apple.com chains to Apple Root CA, which Linux CA stores don't include. Trust exactly that root for Apple's
+# server (taken from macOS's built-in root store; SHA-256 B0:B1:73:0E:...:10:01:F0:24, as Apple publishes it).
+# Every other source uses the normal system trust store.
+APPLE_ROOT = Path(__file__).with_name('apple-root-ca.pem')
+
+
 def fetch(url):
     req = urllib.request.Request(url, headers={'User-Agent': 'feed-builder'})
-    with urllib.request.urlopen(req, timeout=30) as r:
+    ctx = ssl.create_default_context(cafile=str(APPLE_ROOT)) if url.startswith('https://gdmf.apple.com/') else None
+    with urllib.request.urlopen(req, timeout=30, context=ctx) as r:
         if r.status != 200:
             raise SystemExit(f'{url}: HTTP {r.status}')
         return json.loads(r.read(5_000_000))
