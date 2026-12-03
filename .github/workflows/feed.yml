@@ -50,7 +50,7 @@ jobs:
           ( printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; cat "$RUNNER_TEMP/raw.pub" ) > "$RUNNER_TEMP/pub.der"
           base64 -d site/feed.json.sig > "$RUNNER_TEMP/sig.bin"
           openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$RUNNER_TEMP/pub.der" -in site/feed.json -sigfile "$RUNNER_TEMP/sig.bin"
-          cp feed-public-key.txt README.md site/
+          cp feed-public-key.txt README.md privacy.html site/
 
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Even Keel privacy policy</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; max-width: 680px; margin: 0 auto; padding: 32px 16px; }
+  h1 { font-size: 1.8em; margin-bottom: 0.2em; }
+  h2 { font-size: 1.2em; margin-top: 1.8em; }
+  .date { opacity: 0.7; }
+</style>
+</head>
+<body>
+<h1>Even Keel privacy policy</h1>
+<p class="date">Version 1, 3 December 2026</p>
+
+<h2>The short version</h2>
+<p>Even Keel checks your Mac's security settings on your Mac. What it finds stays on your Mac. We don't have servers
+that receive your data, and we don't use analytics, ads or tracking.</p>
+
+<h2>What Even Keel reads, on your Mac only</h2>
+<ul>
+  <li>Security settings and their state: for example whether Remote Login, Screen Sharing or File Sharing answer on
+  your Mac, how many administrator accounts there are, whether apps are signed, proxy and certificate settings,
+  free disk space, and how long ago your Mac restarted.</li>
+  <li>Names of files that can run in your Downloads folder (read-only, to count them). It doesn't open their contents.</li>
+  <li>When your screen locks, to measure how quickly it locks after you walk away.</li>
+  <li>Your own answers when you confirm a check yourself, with the date.</li>
+</ul>
+
+<h2>What Even Keel stores, on your Mac only</h2>
+<p>In the app's own sandboxed folder, readable only by your user account: the latest results, 90 days of history,
+your confirmations, which notifications were sent, and the last signed update data. Account and app names that
+Even Keel watches for changes are stored only as short fingerprints, never as names. A few small integrity values
+(the newest update data version, and a fingerprint of your history) are kept in your keychain so old data can't be
+swapped back in and edits to your history are noticed. Deleting the app deletes the folder; you can remove the
+"even-keel.feed" and "even-keel.log" keychain items in Keychain Access.</p>
+
+<h2>What leaves your Mac</h2>
+<ul>
+  <li><strong>Once a day, Even Keel downloads one public file</strong>, the signed update data, from GitHub Pages
+  (ariengitcha.github.io). It's a plain download: no account, no cookies and no identifier, and nothing about
+  your Mac is sent. Like any web request, GitHub can see your IP address. Matching against that data happens on
+  your Mac.</li>
+  <li><strong>Purchases</strong> go through Apple. We get Apple's standard sales reports, which don't identify you to us.</li>
+  <li>Nothing else. There's no analytics, crash reporting, advertising or tracking SDK. If we ever add an optional
+  feature that sends anything, it will be off until you turn it on, and this policy will say what it sends.</li>
+</ul>
+
+<h2>Notifications</h2>
+<p>Notifications are created on your Mac. They may include a check's name and its state, for example "Screen Sharing
+is open", and appear wherever your Mac shows notifications.</p>
+
+<h2>Children</h2>
+<p>Even Keel isn't directed at children and collects nothing from anyone.</p>
+
+<h2>Your choices</h2>
+<p>Turn notifications, launch at login or Steve's tips off in Settings. To remove everything, delete the app, and
+remove the keychain items above if you want.</p>
+
+<h2>Contact</h2>
+<p>Questions about this policy: open an issue at
+<a href="https://github.com/ariengitcha/even-keel-feed/issues">github.com/ariengitcha/even-keel-feed/issues</a>. Issues are public, so please don't include personal information.</p>
+
+<h2>Changes</h2>
+<p>We'll date every version of this policy and say what changed.</p>
+</body>
+</html>
