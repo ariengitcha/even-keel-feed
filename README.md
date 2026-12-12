@@ -1,6 +1,6 @@
-# Even Keel data feed
+# CheckOS data feed
 
-A small, public, signed file that tells the Even Keel app Apple's latest macOS and XProtect versions.
+A small, public, signed file that tells the CheckOS app Apple's latest macOS and XProtect versions.
 Data only: no code, no user data. The app checks each Mac against it **on the Mac**; nothing about any Mac is sent here.
 
 - `feed.json`: the data. `feed.json.sig`: an Ed25519 signature over its exact bytes.

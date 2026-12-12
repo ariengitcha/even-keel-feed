@@ -1,4 +1,4 @@
-# Daily Even Keel data feed. Lives in the PUBLIC repo even-keel-feed (data and builder only, no app code).
+# Daily CheckOS data feed. Lives in the PUBLIC repo even-keel-feed (data and builder only, no app code).
 # Builds feed.json from Apple + SOFA, signs it with Ed25519, publishes to GitHub Pages.
 # If any check fails, nothing is published: the app keeps the last good feed and sees it expire after 7 days.
 name: feed
@@ -23,8 +23,8 @@ jobs:
     permissions:
       contents: read
     steps:
-      # ponytail: actions pinned by major tag; pin to full commit SHAs before launch.
-      - uses: actions/checkout@v4
+      # Actions are pinned to full commit IDs, so a moved tag can't change what runs next to the key.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
@@ -52,7 +52,7 @@ jobs:
           openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$RUNNER_TEMP/pub.der" -in site/feed.json -sigfile "$RUNNER_TEMP/sig.bin"
           cp feed-public-key.txt README.md privacy.html site/
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: site
 
@@ -67,4 +67,16 @@ jobs:
       id-token: write
     steps:
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  keepalive:
+    # GitHub turns off scheduled workflows in a public repo after 60 days without activity, and publishing
+    # the feed commits nothing. Re-enabling the workflow restarts that clock (GitHub doesn't document this,
+    # so the app repo's feed-watch workflow checks the published feed independently). No key, no checkout.
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/feed.yml/enable"
+        env:
+          GH_TOKEN: ${{ github.token }}

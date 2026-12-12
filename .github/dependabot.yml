@@ -1,0 +1,7 @@
+# Proposes new commit IDs for the pinned actions once a month. Read the release notes before merging.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
