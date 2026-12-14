@@ -28,10 +28,25 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Fetch the currently published feed (version must only go up)
+      - name: Fetch the published feed and check its signature (version and browsers must only go up)
         env:
           URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/feed.json
-        run: curl -fsS -m 30 -o last.json "$URL" || { echo "no feed published yet"; rm -f last.json; }
+          # Both keys the app trusts (FeedKeys.production), so rotating to the spare doesn't stop the build.
+          PUBLIC_KEYS: "/TrtlS5E8L+m0LnRuiIjvyN9oOUyZaGHQNuAJBLzWDY= oOdj/BYPxzXrMEk2U7Q+rECkVEVFaHujGB12rtE0UJ4="
+        run: |
+          # Any failure stops the build: building without the last feed would skip the only-go-up checks.
+          # The very first publish (nothing live yet) is a one-off manual change; see tools/feed/SETUP.md.
+          curl -fsS -m 30 -o last.json --max-filesize 100000 "$URL"
+          curl -fsS -m 30 -o last.json.sig --max-filesize 1000 "$URL.sig"
+          base64 -d < last.json.sig > "$RUNNER_TEMP/last.bin"
+          for key in $PUBLIC_KEYS; do
+            { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; echo "$key" | base64 -d; } > "$RUNNER_TEMP/key.der"
+            if openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$RUNNER_TEMP/key.der" -in last.json -sigfile "$RUNNER_TEMP/last.bin"; then
+              exit 0
+            fi
+          done
+          echo "The published feed is not signed by a key the app trusts. Refusing to build on it."
+          exit 1
 
       - name: Build and sign
         env:
@@ -41,7 +56,7 @@ jobs:
           umask 077
           printf '%s\n' "$FEED_SIGNING_KEY" > "$RUNNER_TEMP/key.pem"
           mkdir -p site
-          python3 build_feed.py --key "$RUNNER_TEMP/key.pem" --out site $( [ -f last.json ] && echo --last last.json )
+          python3 build_feed.py --key "$RUNNER_TEMP/key.pem" --out site --last last.json
           rm -f "$RUNNER_TEMP/key.pem"
 
       - name: Verify with the public key before publishing
