@@ -6,6 +6,9 @@ Writes DIR/feed.json and DIR/feed.json.sig (base64 Ed25519 signature over the ex
 Sources:
   - Apple's public software list (gdmf.apple.com/v2/pmv): latest macOS per major version, with posting dates.
   - SOFA (sofafeed.macadmins.io): latest XProtect version and date; also a cross-check on macOS.
+  - SOFA's Safari feed: latest Safari per version line.
+  - Google's Chrome version history API: newest Chrome for Mac that has fully rolled out (not a staged rollout).
+Safari and Chrome are optional fields: apps that don't know them ignore them, so the schema stays 1.
 Refuses to write anything if a source is missing, the two disagree, or a value is out of bounds. The old feed then
 stays published and the app sees it expire, which is safer than publishing a wrong "you're up to date".
 Stdlib only; signing uses `openssl pkeyutl` (OpenSSL 3).
@@ -25,10 +28,14 @@ from pathlib import Path
 
 GDMF = 'https://gdmf.apple.com/v2/pmv'
 SOFA = 'https://sofafeed.macadmins.io/v1/macos_data_feed.json'
+SAFARI = 'https://sofafeed.macadmins.io/v2/safari_data_feed.json'
+CHROME = ('https://versionhistory.googleapis.com/v1/chrome/platforms/mac/channels/stable/versions/all/releases'
+          '?filter=endtime=none&order_by=version%20desc')
 VALID_DAYS = 7
 OPENSSL = os.environ.get('OPENSSL', 'openssl')   # must be OpenSSL 3+ (macOS's LibreSSL has no Ed25519)
 VERSION = re.compile(r'^\d{1,3}(\.\d{1,3}){0,2}$')
 XPROTECT = re.compile(r'^\d{1,7}$')
+CHROME_VERSION = re.compile(r'^\d{1,4}(\.\d{1,5}){3}$')
 
 
 # gdmf.apple.com chains to Apple Root CA, which Linux CA stores don't include. Trust exactly that root for Apple's
@@ -61,7 +68,7 @@ def latest_per_major(gdmf):
     best = {}
     for e in gdmf['PublicAssetSets']['macOS']:
         v = e['ProductVersion']
-        if not VERSION.match(v):
+        if not VERSION.fullmatch(v):
             raise SystemExit(f'odd macOS version from Apple: {v!r}')
         major = int(v.split('.')[0])
         if major not in best or vkey(v) > vkey(best[major]['version']):
@@ -69,7 +76,38 @@ def latest_per_major(gdmf):
     return [best[m] for m in sorted(best, reverse=True)]
 
 
-def build(gdmf, sofa, now, last_version):
+def safari_lines(feed):
+    out = []
+    for e in feed.get('AppVersions', []):
+        v = e['Latest']['ProductVersion']
+        if not VERSION.fullmatch(v):
+            raise SystemExit(f'odd Safari version: {v!r}')
+        out.append(dict(major=int(v.split('.')[0]), version=v, released=epoch(e['Latest']['ReleaseDate'])))
+    if not 1 <= len(out) <= 5 or len({s['major'] for s in out}) != len(out):
+        raise SystemExit(f'expected 1-5 distinct Safari lines, got {[s["version"] for s in out]}')
+    return sorted(out, key=lambda s: -s['major'])
+
+
+def chrome_latest(feed):
+    full = [r for r in feed.get('releases', []) if r.get('fraction') == 1]
+    if not full:
+        raise SystemExit('no fully rolled-out Chrome release')
+    for r in full:
+        if not CHROME_VERSION.fullmatch(r['version']):
+            raise SystemExit(f'odd Chrome version: {r["version"]!r}')
+    best = max(full, key=lambda r: tuple(int(x) for x in r['version'].split('.')))
+    return dict(version=best['version'], released=epoch(re.sub(r'\.\d+', '', best['serving']['startTime'])))
+
+
+def build(gdmf, sofa, now, last_version, safari, chrome):
+    # Any malformed source (missing key, wrong type, bad date) is a clean refusal, never a half-built feed.
+    try:
+        return _build(gdmf, sofa, now, last_version, safari, chrome)
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
+        raise SystemExit(f'malformed source data: {type(e).__name__}: {e}')
+
+
+def _build(gdmf, sofa, now, last_version, safari, chrome):
     macos = latest_per_major(gdmf)
     if not 1 <= len(macos) <= 10:
         raise SystemExit(f'expected 1-10 macOS lines, got {len(macos)}')
@@ -79,9 +117,10 @@ def build(gdmf, sofa, now, last_version):
         raise SystemExit(f'sources disagree on latest macOS: Apple {macos[0]["version"]}, SOFA {sofa_latest}')
     xp = sofa['XProtectPlistConfigData']
     xp_version = str(xp['com.apple.XProtect'])
-    if not XPROTECT.match(xp_version):
+    if not XPROTECT.fullmatch(xp_version):
         raise SystemExit(f'odd XProtect version: {xp_version!r}')
-    for when in [m['released'] for m in macos] + [epoch(xp['ReleaseDate'])]:
+    saf, chr = safari_lines(safari), chrome_latest(chrome)
+    for when in [m['released'] for m in macos] + [epoch(xp['ReleaseDate']), chr['released']] + [s['released'] for s in saf]:
         if not epoch('2020-01-01') <= when <= now + 86400:
             raise SystemExit(f'date out of bounds: {when}')
     version = int(time.strftime('%Y%m%d%H%M', time.gmtime(now)))
@@ -89,7 +128,7 @@ def build(gdmf, sofa, now, last_version):
         raise SystemExit(f'feed version must only go up: {version} <= {last_version}')
     return dict(schema=1, version=version, generated=now, expires=now + VALID_DAYS * 86400,
                 macos=macos, xprotect=dict(version=xp_version, released=epoch(xp['ReleaseDate'])),
-                sources=[GDMF, SOFA])
+                safari=saf, chrome=chr, sources=[GDMF, SOFA, SAFARI, CHROME])
 
 
 def sign(path, key):
@@ -108,19 +147,24 @@ def main():
     p.add_argument('--last', type=Path, help='the currently published feed.json, to enforce version only goes up')
     p.add_argument('--gdmf', type=Path, help='use a saved Apple response instead of fetching (tests)')
     p.add_argument('--sofa', type=Path, help='use a saved SOFA response instead of fetching (tests)')
+    p.add_argument('--safari', type=Path, help='use a saved SOFA Safari response instead of fetching (tests)')
+    p.add_argument('--chrome', type=Path, help='use a saved Chrome version history response instead of fetching (tests)')
     p.add_argument('--now', type=int, help='fixed clock (tests)')
     a = p.parse_args()
     gdmf = json.loads(a.gdmf.read_text()) if a.gdmf else fetch(GDMF)
     sofa = json.loads(a.sofa.read_text()) if a.sofa else fetch(SOFA)
+    safari = json.loads(a.safari.read_text()) if a.safari else fetch(SAFARI)
+    chrome = json.loads(a.chrome.read_text()) if a.chrome else fetch(CHROME)
     last = json.loads(a.last.read_text())['version'] if a.last and a.last.exists() else 0
-    feed = build(gdmf, sofa, a.now or int(time.time()), last)
+    feed = build(gdmf, sofa, a.now or int(time.time()), last, safari, chrome)
     data = (json.dumps(feed, sort_keys=True, separators=(',', ':')) + '\n').encode()
     if len(data) > 64_000:
         raise SystemExit('feed too large')
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / 'feed.json').write_bytes(data)
     (a.out / 'feed.json.sig').write_bytes(sign(a.out / 'feed.json', a.key) + b'\n')
-    print(f"feed {feed['version']}: macOS {', '.join(m['version'] for m in feed['macos'])} · XProtect {feed['xprotect']['version']}")
+    print(f"feed {feed['version']}: macOS {', '.join(m['version'] for m in feed['macos'])} · XProtect {feed['xprotect']['version']}"
+          f" · Safari {', '.join(s['version'] for s in feed['safari'])} · Chrome {feed['chrome']['version']}")
 
 
 if __name__ == '__main__':
