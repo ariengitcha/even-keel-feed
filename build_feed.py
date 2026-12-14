@@ -189,8 +189,13 @@ def main():
     sofa = json.loads(a.sofa.read_text()) if a.sofa else fetch(SOFA)
     safari = json.loads(a.safari.read_text()) if a.safari else fetch_optional(SAFARI)
     chrome = json.loads(a.chrome.read_text()) if a.chrome else fetch_optional(CHROME)
-    last_feed = json.loads(a.last.read_text()) if a.last and a.last.exists() else {}
-    last = last_feed['version'] if last_feed else 0  # a published feed without a version is an error
+    last_feed, last = {}, 0
+    if a.last and a.last.exists():
+        # The published feed must be readable: anything odd stops the build rather than skipping the checks against it.
+        last_feed = json.loads(a.last.read_text())
+        if not isinstance(last_feed, dict) or type(last_feed.get('version')) is not int:
+            raise SystemExit('last published feed has no version')
+        last = last_feed['version']
     feed = build(gdmf, sofa, a.now or int(time.time()), last, safari, chrome, last=last_feed)
     data = (json.dumps(feed, sort_keys=True, separators=(',', ':')) + '\n').encode()
     if len(data) > 64_000:
