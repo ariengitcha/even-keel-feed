@@ -22,6 +22,7 @@ import ssl
 import subprocess
 import sys
 import time
+import http.client
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,6 +52,15 @@ def fetch(url):
         if r.status != 200:
             raise SystemExit(f'{url}: HTTP {r.status}')
         return json.loads(r.read(5_000_000))
+
+
+def fetch_optional(url):
+    # A browser source being down leaves that browser out; it never blocks the macOS data.
+    try:
+        return fetch(url)
+    except (SystemExit, OSError, ValueError, http.client.HTTPException) as e:
+        print(f'warning: {url} unreachable: {repr(e)[:200]}', file=sys.stderr)
+        return None
 
 
 def epoch(s):
@@ -119,16 +129,36 @@ def _build(gdmf, sofa, now, last_version, safari, chrome):
     xp_version = str(xp['com.apple.XProtect'])
     if not XPROTECT.fullmatch(xp_version):
         raise SystemExit(f'odd XProtect version: {xp_version!r}')
-    saf, chr = safari_lines(safari), chrome_latest(chrome)
-    for when in [m['released'] for m in macos] + [epoch(xp['ReleaseDate']), chr['released']] + [s['released'] for s in saf]:
-        if not epoch('2020-01-01') <= when <= now + 86400:
-            raise SystemExit(f'date out of bounds: {when}')
+    in_bounds(*[m['released'] for m in macos], epoch(xp['ReleaseDate']), now=now)
     version = int(time.strftime('%Y%m%d%H%M', time.gmtime(now)))
     if version <= last_version:
         raise SystemExit(f'feed version must only go up: {version} <= {last_version}')
-    return dict(schema=1, version=version, generated=now, expires=now + VALID_DAYS * 86400,
-                macos=macos, xprotect=dict(version=xp_version, released=epoch(xp['ReleaseDate'])),
-                safari=saf, chrome=chr, sources=[GDMF, SOFA, SAFARI, CHROME])
+    feed = dict(schema=1, version=version, generated=now, expires=now + VALID_DAYS * 86400,
+                macos=macos, xprotect=dict(version=xp_version, released=epoch(xp['ReleaseDate'])), sources=[GDMF, SOFA])
+    # Browsers are optional: a bad or missing source leaves only that browser out (the app reads it as not checked),
+    # so one flaky source never stops macOS and XProtect data from updating.
+    for name, url, data, parse, dates in [('safari', SAFARI, safari, safari_lines, lambda v: [s['released'] for s in v]),
+                                          ('chrome', CHROME, chrome, chrome_latest, lambda v: [v['released']])]:
+        try:
+            if data is None:
+                raise SystemExit('source unreachable')
+            value = parse(data)
+            if name == 'safari' and value[0]['major'] < macos[0]['major']:
+                # Safari's major tracks macOS. An older newest line means the source is stale: an old Safari would read Good.
+                raise SystemExit(f"newest Safari {value[0]['version']} is older than macOS {macos[0]['major']}")
+            in_bounds(*dates(value), now=now)
+        except (SystemExit, KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
+            print(f'warning: leaving {name} out of the feed: {repr(e)[:200]}', file=sys.stderr)
+            continue
+        feed[name] = value
+        feed['sources'].append(url)
+    return feed
+
+
+def in_bounds(*whens, now):
+    for when in whens:
+        if not epoch('2020-01-01') <= when <= now + 86400:
+            raise SystemExit(f'date out of bounds: {when}')
 
 
 def sign(path, key):
@@ -153,8 +183,8 @@ def main():
     a = p.parse_args()
     gdmf = json.loads(a.gdmf.read_text()) if a.gdmf else fetch(GDMF)
     sofa = json.loads(a.sofa.read_text()) if a.sofa else fetch(SOFA)
-    safari = json.loads(a.safari.read_text()) if a.safari else fetch(SAFARI)
-    chrome = json.loads(a.chrome.read_text()) if a.chrome else fetch(CHROME)
+    safari = json.loads(a.safari.read_text()) if a.safari else fetch_optional(SAFARI)
+    chrome = json.loads(a.chrome.read_text()) if a.chrome else fetch_optional(CHROME)
     last = json.loads(a.last.read_text())['version'] if a.last and a.last.exists() else 0
     feed = build(gdmf, sofa, a.now or int(time.time()), last, safari, chrome)
     data = (json.dumps(feed, sort_keys=True, separators=(',', ':')) + '\n').encode()
@@ -164,7 +194,8 @@ def main():
     (a.out / 'feed.json').write_bytes(data)
     (a.out / 'feed.json.sig').write_bytes(sign(a.out / 'feed.json', a.key) + b'\n')
     print(f"feed {feed['version']}: macOS {', '.join(m['version'] for m in feed['macos'])} · XProtect {feed['xprotect']['version']}"
-          f" · Safari {', '.join(s['version'] for s in feed['safari'])} · Chrome {feed['chrome']['version']}")
+          f" · Safari {', '.join(s['version'] for s in feed.get('safari', [])) or 'left out'}"
+          f" · Chrome {feed.get('chrome', {}).get('version', 'left out')}")
 
 
 if __name__ == '__main__':
