@@ -109,15 +109,15 @@ def chrome_latest(feed):
     return dict(version=best['version'], released=epoch(re.sub(r'\.\d+', '', best['serving']['startTime'])))
 
 
-def build(gdmf, sofa, now, last_version, safari, chrome):
+def build(gdmf, sofa, now, last_version, safari, chrome, last=None):
     # Any malformed source (missing key, wrong type, bad date) is a clean refusal, never a half-built feed.
     try:
-        return _build(gdmf, sofa, now, last_version, safari, chrome)
+        return _build(gdmf, sofa, now, last_version, safari, chrome, last or {})
     except (KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
         raise SystemExit(f'malformed source data: {type(e).__name__}: {e}')
 
 
-def _build(gdmf, sofa, now, last_version, safari, chrome):
+def _build(gdmf, sofa, now, last_version, safari, chrome, last):
     macos = latest_per_major(gdmf)
     if not 1 <= len(macos) <= 10:
         raise SystemExit(f'expected 1-10 macOS lines, got {len(macos)}')
@@ -146,6 +146,10 @@ def _build(gdmf, sofa, now, last_version, safari, chrome):
             if name == 'safari' and value[0]['major'] < macos[0]['major']:
                 # Safari's major tracks macOS. An older newest line means the source is stale: an old Safari would read Good.
                 raise SystemExit(f"newest Safari {value[0]['version']} is older than macOS {macos[0]['major']}")
+            # Never publish an older "latest" than last time: a rolled-back source would make old browsers read current.
+            newest, before = (value[0], (last.get('safari') or [{}])[0]) if name == 'safari' else (value, last.get('chrome') or {})
+            if 'version' in before and vkey(newest['version']) < vkey(before['version']):
+                raise SystemExit(f"{name} went backwards: {newest['version']} < {before['version']}")
             in_bounds(*dates(value), now=now)
         except (SystemExit, KeyError, TypeError, ValueError, AttributeError, IndexError) as e:
             print(f'warning: leaving {name} out of the feed: {repr(e)[:200]}', file=sys.stderr)
@@ -185,8 +189,9 @@ def main():
     sofa = json.loads(a.sofa.read_text()) if a.sofa else fetch(SOFA)
     safari = json.loads(a.safari.read_text()) if a.safari else fetch_optional(SAFARI)
     chrome = json.loads(a.chrome.read_text()) if a.chrome else fetch_optional(CHROME)
-    last = json.loads(a.last.read_text())['version'] if a.last and a.last.exists() else 0
-    feed = build(gdmf, sofa, a.now or int(time.time()), last, safari, chrome)
+    last_feed = json.loads(a.last.read_text()) if a.last and a.last.exists() else {}
+    last = last_feed['version'] if last_feed else 0  # a published feed without a version is an error
+    feed = build(gdmf, sofa, a.now or int(time.time()), last, safari, chrome, last=last_feed)
     data = (json.dumps(feed, sort_keys=True, separators=(',', ':')) + '\n').encode()
     if len(data) > 64_000:
         raise SystemExit('feed too large')
